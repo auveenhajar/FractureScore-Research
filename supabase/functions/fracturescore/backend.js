@@ -1,3 +1,4 @@
+import {calibrationAdmin,calibrationReviewer,calibrationStatus,requireCalibration,requirePublishedCalibration,checkFormalPatient} from './calibration.js';
 import {coverageSnapshot,planRecovery,INACTIVE_DAYS,validScore} from './coverage.js';
 const uid=()=>crypto.randomUUID();
 const now=()=>Date.now();
@@ -351,6 +352,7 @@ export async function api(req,env,principal,route){
  }
  if(path.startsWith('/api/admin/')){
  needAdmin(a);
+ if(path.startsWith('/api/admin/calibration'))return await calibrationAdmin(req,env,a,path.slice(5),u);
  if(path==='/api/admin/rescue'&&method==='POST')return json(await createRescue(env,a,await req.json()));
  if(path==='/api/admin/quarantine'&&method==='POST')return json(await quarantine(env,a,await req.json()));
  if(path==='/api/admin/replace-pair'&&method==='POST')return json(await replacePair(env,a,await req.formData()));
@@ -373,7 +375,7 @@ export async function api(req,env,principal,route){
  }
  if(path==='/api/admin/start'&&method==='POST'){
   const core=await first(env,"SELECT COUNT(*) n FROM pairs WHERE cohort='core' AND retired=0");const pair=await first(env,"SELECT COUNT(*) n FROM pairs WHERE retired=0");
-  if(core.n!==a.st.core_target)fail('Upload exactly '+a.st.core_target+' core pairs before starting.');if(pair.n<=core.n)fail('Upload general cohort pairs first.');
+  await requirePublishedCalibration(env);if(core.n!==a.st.core_target)fail('Upload exactly '+a.st.core_target+' core pairs before starting.');if(pair.n<=core.n)fail('Upload general cohort pairs first.');
   await env.DB.batch([db(env,'UPDATE settings SET started=1 WHERE id=1 AND started=0'),audit(env,a.id,'study_started',{pairs:pair.n,scheduler_policy:a.st.scheduler_policy,anticipated:a.st.anticipated})]);return json({ok:true})
  }
  if(path==='/api/admin/upload'&&method==='POST'){
@@ -384,6 +386,7 @@ export async function api(req,env,principal,route){
   const ap=f.get('ap'),lat=f.get('lat');if(!ap?.arrayBuffer||!lat?.arrayBuffer||ap.size>12000000||lat.size>12000000)fail('Upload two images (12 MB max each).');
   const p=uid(),ak=p+'/ap',lk=p+'/lat',ab=await ap.arrayBuffer(),lb=await lat.arrayBuffer(),at=imageType(ab),lt=imageType(lb);if(!at||!lt)fail('Only JPEG, PNG or WebP images are accepted.');
   if(await first(env,'SELECT id FROM pairs WHERE patient=? AND timepoint=? AND retired=0',patient,timepoint))fail('This patient/timepoint already exists.',409);
+  await checkFormalPatient(env,patient);
   if(cohort==='core'&&(await first(env,"SELECT COUNT(*) n FROM pairs WHERE cohort='core' AND retired=0")).n>=a.st.core_target)fail('Core cohort is full.');
   try{await env.BUCKET.put(ak,ab,{httpMetadata:{contentType:at}});await env.BUCKET.put(lk,lb,{httpMetadata:{contentType:lt}});await env.DB.batch([db(env,'INSERT INTO pairs(id,patient,timepoint,cohort,ap_key,lat_key,created) VALUES(?,?,?,?,?,?,?)',p,patient,timepoint,cohort,ak,lk,now()),audit(env,a.id,'pair_uploaded',{p,patient,timepoint,cohort})])}catch(e){await env.BUCKET.delete([ak,lk]);throw e}
   return json({id:p},201)
@@ -394,7 +397,7 @@ export async function api(req,env,principal,route){
   if(await first(env,'SELECT id FROM assignments WHERE pair=? LIMIT 1',p.id))fail('Assigned cases cannot be edited or deleted.');
   if(b.action==='delete'){await env.DB.batch([db(env,'DELETE FROM pairs WHERE id=?',p.id),audit(env,a.id,'pair_deleted',{id:p.id})]);await env.BUCKET.delete([p.ap_key,p.lat_key]);return json({ok:true})}
   const patient=field(b.patient,50),time=field(b.timepoint,50);if(!/^[A-Za-z0-9_-]+$/.test(patient)||!['core','general'].includes(b.cohort))fail('Invalid case details.');
-  if(b.cohort==='core'&&p.cohort!=='core'&&(await first(env,"SELECT COUNT(*) n FROM pairs WHERE cohort='core'")).n>=a.st.core_target)fail('Core cohort is full.');
+  await checkFormalPatient(env,patient);if(b.cohort==='core'&&p.cohort!=='core'&&(await first(env,"SELECT COUNT(*) n FROM pairs WHERE cohort='core'")).n>=a.st.core_target)fail('Core cohort is full.');
   await env.DB.batch([db(env,'UPDATE pairs SET patient=?,timepoint=?,cohort=? WHERE id=?',patient,time,b.cohort,p.id),audit(env,a.id,'pair_edited',{id:p.id})]);return json({ok:true})
  }
  if(path==='/api/admin/image'){const p=await first(env,'SELECT * FROM pairs WHERE id=?',u.searchParams.get('id'));if(!p)fail('Pair not found.',404);const view=u.searchParams.get('view');if(!['ap','lat'].includes(view))fail('Invalid projection.');return imageResponse(env,view==='ap'?p.ap_key:p.lat_key)}
@@ -413,8 +416,10 @@ export async function api(req,env,principal,route){
  fail('Not found.',404)
  }
  const rid=needReviewer(a);
+ if(path.startsWith('/api/reviewer/calibration'))return await calibrationReviewer(req,env,rid,path.slice(5),u);
+ if(['/api/reviewer/next','/api/reviewer/image','/api/reviewer/submit'].includes(path))await requireCalibration(env,rid);
  const clock=reviewerNow(a),offset=a.st.pilot_mode?a.reviewer.pilot_offset_days:0;
- if(path==='/api/reviewer/progress')return json({...await progress(env,rid,a.st,clock,clamp(u.searchParams.get('tz_offset')??0,-840,840)),pilot_mode:!!a.st.pilot_mode,developer_tools:Boolean(env.PILOT_MODE&&a.st.pilot_mode&&a.admin),clock: a.st.pilot_mode?clock:undefined,pilot_offset_days:offset});
+ if(path==='/api/reviewer/progress')return json({calibration:await calibrationStatus(env,rid),...await progress(env,rid,a.st,clock,clamp(u.searchParams.get('tz_offset')??0,-840,840)),pilot_mode:!!a.st.pilot_mode,developer_tools:Boolean(env.PILOT_MODE&&a.st.pilot_mode&&a.admin),clock: a.st.pilot_mode?clock:undefined,pilot_offset_days:offset});
  if(path==='/api/reviewer/advance-time'&&method==='POST'){
   if(!env.PILOT_MODE||!a.st.pilot_mode||!a.admin)fail('Developer tools are restricted to the pilot administrator.',403);
   const b=await req.json(),days=clamp(b.days,1,3650),next=offset+days;
