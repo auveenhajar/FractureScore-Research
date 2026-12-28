@@ -13,6 +13,13 @@ const pairs=new Map();
 const png=new Uint8Array([137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82]);
 const upload=(patient,cohort='general',timepoint='6 weeks')=>{const f=new FormData();f.set('patient',patient);f.set('timepoint',timepoint);f.set('cohort',cohort);f.set('deidentified','yes');f.set('ap',new Blob([png],{type:'image/png'}),'ap.png');f.set('lat',new Blob([png],{type:'image/png'}),'lat.png');return f;};
 
+// Synthetic setup for pre-existing scheduler tests only; end-to-end calibration is tested separately.
+async function seedCalibration(pg){
+ await pg.exec("UPDATE fracturescore_v3.calibration_versions SET target=1,published=1000,published_by='test-fixture' WHERE version=1; INSERT INTO fracturescore_v3.calibration_cases(id,version,position,patient,ap_key,lat_key,reference_scores,explanations) VALUES('fixture-cal',1,1,'CAL_FIXTURE','fixture-ap','fixture-lat','{}','{}')");
+}
+async function finishFixtureCalibration(pg,rid){
+ await pg.query("INSERT INTO fracturescore_v3.calibration_completion(reviewer,version,completed) VALUES($1,1,1000)",[rid]);
+}
 test('Postgres migration and entire study workflow with mocked Supabase Auth and Storage',async()=>{
  const db=new PGlite();
  try{
@@ -23,8 +30,10 @@ test('Postgres migration and entire study workflow with mocked Supabase Auth and
   await db.exec(readFileSync(new URL('../supabase/migrations/20261224000200_backend_hardening.sql',import.meta.url),'utf8'));
   await db.exec(readFileSync(new URL('../supabase/migrations/20261224000300_primary_first.sql',import.meta.url),'utf8'));
   await db.exec(readFileSync(new URL('../supabase/migrations/20261224000400_pilot_clock.sql',import.meta.url),'utf8'));
+  await db.exec(readFileSync(new URL('../supabase/migrations/20261228000100_calibration.sql',import.meta.url),'utf8'));
+  await seedCalibration(db);
   const schemas=await db.query("SELECT table_name FROM information_schema.tables WHERE table_schema='fracturescore_v3' ORDER BY table_name");
-  assert.equal(schemas.rows.length,7);assert.equal((await db.query("SELECT public FROM storage.buckets")).rows[0].public,false);
+  assert.equal(schemas.rows.length,11);assert.equal((await db.query("SELECT public FROM storage.buckets")).rows[0].public,false);
   const bucket={
    put:async(k,b,o)=>{pairs.set(k,{body:b,httpMetadata:o.httpMetadata});},
    get:async k=>pairs.get(k),
@@ -49,6 +58,7 @@ test('Postgres migration and entire study workflow with mocked Supabase Auth and
   assert.equal((await call('admin/upload',upload('P999','core'))).status,400);
   const reviewer=await ok('admin/reviewer',{name:'Pilot surgeon'});
   await ok('redeem',{code:reviewer.code},'reader');assert.equal((await call('redeem',{code:reviewer.code},'intruder')).status,404);
+  await finishFixtureCalibration(db,reviewer.id);
   assert.equal((await ok('reviewer/next',{},'reader')).state,'not_started');
   await ok('admin/start',{});
   assert.equal((await call('admin/upload',upload('P008'))).status,400);
@@ -76,7 +86,7 @@ test('Postgres migration and entire study workflow with mocked Supabase Auth and
   assert.equal((await ok('admin/export?format=json')).pairs.length,7);
   // A second linked surgeon can receive a reviewed recovery plan.
   const second=await ok('admin/reviewer',{name:'Replacement surgeon'});
-  await ok('redeem',{code:second.code},'intruder');
+  await ok('redeem',{code:second.code},'intruder');await finishFixtureCalibration(db,second.id);
   const coverage=await ok('admin/coverage');
   assert.equal(coverage.summary.total,7);
   assert.equal(coverage.summary.zero+coverage.summary.one+coverage.summary.two_plus,7);
@@ -155,7 +165,8 @@ test('300-pair six-reviewer rolling allocation and dropout recovery, real Postgr
  const pg=new PGlite();
  try{
   await pg.exec("CREATE ROLE anon NOLOGIN; CREATE ROLE authenticated NOLOGIN; CREATE ROLE service_role NOLOGIN BYPASSRLS; CREATE SCHEMA storage; CREATE TABLE storage.buckets(id text primary key,name text,public boolean,file_size_limit bigint,allowed_mime_types text[]); CREATE TABLE storage.objects(id text primary key,bucket_id text); ALTER TABLE storage.objects ENABLE ROW LEVEL SECURITY;");
-  for(const f of ['20261223000100_fracturescore.sql','20261224000100_coverage_recovery.sql','20261224000200_backend_hardening.sql','20261224000300_primary_first.sql','20261224000400_pilot_clock.sql'])await pg.exec(readFileSync(new URL('../supabase/migrations/'+f,import.meta.url),'utf8'));
+  for(const f of ['20261223000100_fracturescore.sql','20261224000100_coverage_recovery.sql','20261224000200_backend_hardening.sql','20261224000300_primary_first.sql','20261224000400_pilot_clock.sql','20261228000100_calibration.sql'])await pg.exec(readFileSync(new URL('../supabase/migrations/'+f,import.meta.url),'utf8'));
+  await seedCalibration(pg);
   const transaction=async fn=>{let rejected;try{return await pg.transaction(async tx=>{const r=await fn(async(sql,args)=>{const q=await tx.query(sql,args);return {rows:q.rows,count:q.affectedRows??0}});if(r.status>=400){rejected=r;throw Error('rollback')}return r})}catch(e){if(rejected)return rejected;throw e}};
   const handler=createHandler({getUser:async token=>token==='scale-survivor'?{id:'identity-3',email:'synthetic@example.com',email_confirmed_at:'2026-01-01'}:users[token],transaction,bucket:{},adminEmail:'owner@example.com',origins:[origin]});
   const req=async(path,body,token='owner')=>{const r=await handler(new Request('https://test.supabase.co/functions/v1/fracturescore/api/'+path,{method:body===undefined?'GET':'POST',headers:{origin,authorization:'Bearer '+token,'Content-Type':'application/json'},body:body===undefined?undefined:JSON.stringify(body)}));const j=await r.json();assert(r.status<300,JSON.stringify(j));return j};
@@ -164,7 +175,7 @@ test('300-pair six-reviewer rolling allocation and dropout recovery, real Postgr
   await pg.exec("INSERT INTO fracturescore_v3.pairs(id,patient,timepoint,cohort,ap_key,lat_key,created) SELECT 'p'||i, 'P'||(1+(i-1)%65), 'Visit '||(1+(i-1)/65), CASE WHEN i<=15 THEN 'core' ELSE 'general' END, 'ap'||i,'lat'||i, 1000 FROM generate_series(1,300) i");
   await req('admin/start',{});
   for(let i=1;i<=6;i++){
-    await pg.query("INSERT INTO fracturescore_v3.reviewers(id,name,identity,created) VALUES($1,$2,$3,$4)",['r'+i,'Surgeon '+i,'identity-'+i,Date.now()]);
+    await pg.query("INSERT INTO fracturescore_v3.reviewers(id,name,identity,created) VALUES($1,$2,$3,$4)",['r'+i,'Surgeon '+i,'identity-'+i,Date.now()]);await finishFixtureCalibration(pg,'r'+i);
     // Actual production allocation API uses batches of four until no more cases remain.
     for(let n=0;n<100;n++)if(!(await req('admin/allocate',{id:'r'+i,limit:300})).assigned)break;
   }
@@ -176,7 +187,7 @@ test('300-pair six-reviewer rolling allocation and dropout recovery, real Postgr
   let o=await req('admin/overview');assert.equal(o.settings.anticipated,6);
   assert.equal(o.counts.total,3435);assert.equal(o.repeats.planned,200);
   // Seventh surgeon can be allocated extra coverage by explicit approval without moving existing tasks.
-  await pg.query("INSERT INTO fracturescore_v3.reviewers(id,name,identity,created) VALUES($1,$2,$3,$4)",['r7','Surgeon 7','identity-7',Date.now()]);
+  await pg.query("INSERT INTO fracturescore_v3.reviewers(id,name,identity,created) VALUES($1,$2,$3,$4)",['r7','Surgeon 7','identity-7',Date.now()]);await finishFixtureCalibration(pg,'r7');
   // Allocate core only first, then use the explicit expansion option.
   for(let j=0;j<5;j++)await req('admin/allocate',{id:'r7',limit:300,expand:true,approved:true});
   const extra=(await pg.query("SELECT COUNT(*) n FROM fracturescore_v3.assignments a JOIN fracturescore_v3.pairs p ON p.id=a.pair WHERE reviewer='r7' AND p.cohort='general'")).rows[0].n;
@@ -229,7 +240,8 @@ test('rescue, method-specific repeats, quarantine/replacement, auditable correct
  const pg=new PGlite();
  try{
   await pg.exec("CREATE ROLE anon NOLOGIN; CREATE ROLE authenticated NOLOGIN; CREATE ROLE service_role NOLOGIN BYPASSRLS; CREATE SCHEMA storage; CREATE TABLE storage.buckets(id text primary key,name text,public boolean,file_size_limit bigint,allowed_mime_types text[]); CREATE TABLE storage.objects(id text primary key,bucket_id text); ALTER TABLE storage.objects ENABLE ROW LEVEL SECURITY;");
-  for(const f of ['20261223000100_fracturescore.sql','20261224000100_coverage_recovery.sql','20261224000200_backend_hardening.sql','20261224000300_primary_first.sql','20261224000400_pilot_clock.sql'])await pg.exec(readFileSync(new URL('../supabase/migrations/'+f,import.meta.url),'utf8'));
+  for(const f of ['20261223000100_fracturescore.sql','20261224000100_coverage_recovery.sql','20261224000200_backend_hardening.sql','20261224000300_primary_first.sql','20261224000400_pilot_clock.sql','20261228000100_calibration.sql'])await pg.exec(readFileSync(new URL('../supabase/migrations/'+f,import.meta.url),'utf8'));
+  await seedCalibration(pg);
   const transaction=async fn=>{let rejected;try{return await pg.transaction(async tx=>{const r=await fn(async(sql,args)=>{const q=await tx.query(sql,args);return {rows:q.rows,count:q.affectedRows??0}});if(r.status>=400){rejected=r;throw Error('rollback')}return r})}catch(e){if(rejected)return rejected;throw e}};
   const storage=new Map(),bucket={put:async(k,b,o)=>storage.set(k,{body:b,httpMetadata:o.httpMetadata}),get:async k=>storage.get(k),delete:async keys=>{for(const k of [].concat(keys))storage.delete(k)}};
   const handler=createHandler({getUser:async token=>users[token],transaction,bucket,adminEmail:'owner@example.com',origins:[origin]});
@@ -245,7 +257,7 @@ test('rescue, method-specific repeats, quarantine/replacement, auditable correct
   await req('admin/upload',upload('P4'),'owner',201);
   const initial=await req('admin/overview');const p1=initial.pairs.find(p=>p.patient==='P1').id,p2=initial.pairs.find(p=>p.patient==='P2').id,p3=initial.pairs.find(p=>p.patient==='P3').id,p4=initial.pairs.find(p=>p.patient==='P4').id;
   const review=await req('admin/reviewer',{name:'Selected surgeon'},'owner',201);
-  await req('redeem',{code:review.code},'reader');const rid=review.id;
+  await req('redeem',{code:review.code},'reader');const rid=review.id;await finishFixtureCalibration(pg,rid);
   await req('admin/start',{});
   // Seed one regular pathway completed 8 days ago; next independent view awaiting count.
   const stamp=Date.now()-8*86400000;
@@ -315,7 +327,8 @@ test('ten-reviewer default allocates 300 pairs, 1,005 experimental pathways and 
  const pg=new PGlite();
  try{
   await pg.exec("CREATE ROLE anon NOLOGIN; CREATE ROLE authenticated NOLOGIN; CREATE ROLE service_role NOLOGIN BYPASSRLS; CREATE SCHEMA storage; CREATE TABLE storage.buckets(id text primary key,name text,public boolean,file_size_limit bigint,allowed_mime_types text[]); CREATE TABLE storage.objects(id text primary key,bucket_id text); ALTER TABLE storage.objects ENABLE ROW LEVEL SECURITY;");
-  for(const f of ['20261223000100_fracturescore.sql','20261224000100_coverage_recovery.sql','20261224000200_backend_hardening.sql','20261224000300_primary_first.sql','20261224000400_pilot_clock.sql'])await pg.exec(readFileSync(new URL('../supabase/migrations/'+f,import.meta.url),'utf8'));
+  for(const f of ['20261223000100_fracturescore.sql','20261224000100_coverage_recovery.sql','20261224000200_backend_hardening.sql','20261224000300_primary_first.sql','20261224000400_pilot_clock.sql','20261228000100_calibration.sql'])await pg.exec(readFileSync(new URL('../supabase/migrations/'+f,import.meta.url),'utf8'));
+  await seedCalibration(pg);
   const transaction=async fn=>{let rejected;try{return await pg.transaction(async tx=>{const r=await fn(async(sql,args)=>{const q=await tx.query(sql,args);return {rows:q.rows,count:q.affectedRows??0}});if(r.status>=400){rejected=r;throw Error('rollback')}return r})}catch(e){if(rejected)return rejected;throw e}};
   const handler=createHandler({getUser:async token=>token==='ten-reviewer'?{id:'ten-identity-1',email:'synthetic@example.com',email_confirmed_at:'2026-01-01'}:users[token],transaction,bucket:{},adminEmail:'owner@example.com',origins:[origin]});
   const req=async(path,body,token='owner')=>{const r=await handler(new Request('https://test.supabase.co/functions/v1/fracturescore/api/'+path,{method:body===undefined?'GET':'POST',headers:{origin,authorization:'Bearer '+token,'Content-Type':'application/json'},body:body===undefined?undefined:JSON.stringify(body)}));const j=await r.json();assert(r.status<300,JSON.stringify(j));return j};
@@ -324,7 +337,7 @@ test('ten-reviewer default allocates 300 pairs, 1,005 experimental pathways and 
   await pg.exec("INSERT INTO fracturescore_v3.pairs(id,patient,timepoint,cohort,ap_key,lat_key,created) SELECT 'p'||i, 'P'||(1+(i-1)%65), 'Visit '||(1+(i-1)/65), CASE WHEN i<=15 THEN 'core' ELSE 'general' END, 'ap'||i,'lat'||i, 1000 FROM generate_series(1,300) i");
   await req('admin/start',{});
   for(let i=1;i<=10;i++){
-    await pg.query("INSERT INTO fracturescore_v3.reviewers(id,name,identity,created) VALUES($1,$2,$3,$4)",['ten-r'+i,'Surgeon '+i,'ten-identity-'+i,Date.now()]);
+    await pg.query("INSERT INTO fracturescore_v3.reviewers(id,name,identity,created) VALUES($1,$2,$3,$4)",['ten-r'+i,'Surgeon '+i,'ten-identity-'+i,Date.now()]);await finishFixtureCalibration(pg,'ten-r'+i);
     for(let n=0;n<100;n++)if(!(await req('admin/allocate',{id:'ten-r'+i,limit:300})).assigned)break;
     if(i===5){const mid=await req('admin/overview');assert.equal(mid.reviewers.length,5);assert(mid.counts.total>0)}
   }
@@ -361,7 +374,8 @@ test('pilot clock is persistent, admin-only, scoped to own reviewer, and cannot 
  const pg=new PGlite();
  try{
   await pg.exec("CREATE ROLE anon NOLOGIN; CREATE ROLE authenticated NOLOGIN; CREATE ROLE service_role NOLOGIN BYPASSRLS; CREATE SCHEMA storage; CREATE TABLE storage.buckets(id text primary key,name text,public boolean,file_size_limit bigint,allowed_mime_types text[]); CREATE TABLE storage.objects(id text primary key,bucket_id text); ALTER TABLE storage.objects ENABLE ROW LEVEL SECURITY;");
-  for(const f of ['20261223000100_fracturescore.sql','20261224000100_coverage_recovery.sql','20261224000200_backend_hardening.sql','20261224000300_primary_first.sql','20261224000400_pilot_clock.sql'])await pg.exec(readFileSync(new URL('../supabase/migrations/'+f,import.meta.url),'utf8'));
+  for(const f of ['20261223000100_fracturescore.sql','20261224000100_coverage_recovery.sql','20261224000200_backend_hardening.sql','20261224000300_primary_first.sql','20261224000400_pilot_clock.sql','20261228000100_calibration.sql'])await pg.exec(readFileSync(new URL('../supabase/migrations/'+f,import.meta.url),'utf8'));
+  await seedCalibration(pg);
   const transaction=async fn=>{let rejected;try{return await pg.transaction(async tx=>{const r=await fn(async(sql,args)=>{const q=await tx.query(sql,args);return {rows:q.rows,count:q.affectedRows??0}});if(r.status>=400){rejected=r;throw Error('rollback')}return r})}catch(e){if(rejected)return rejected;throw e}};
   const storage=new Map(),bucket={put:async(k,b,o)=>storage.set(k,{body:b,httpMetadata:o.httpMetadata}),get:async k=>storage.get(k),delete:async keys=>{for(const k of [].concat(keys))storage.delete(k)}};
   const opts={getUser:async token=>users[token],transaction,bucket,adminEmail:'owner@example.com',origins:[origin]};
@@ -375,7 +389,7 @@ test('pilot clock is persistent, admin-only, scoped to own reviewer, and cannot 
   await req('admin/upload',upload('P1','core'),'owner',201);
   for(let i=2;i<=4;i++)await req('admin/upload',upload('P'+i),'owner',201);
   const owner=await req('admin/reviewer',{name:'Pilot owner'},'owner',201),reader=await req('admin/reviewer',{name:'Pilot reader'},'owner',201);
-  await req('redeem',{code:owner.code});await req('redeem',{code:reader.code},'reader');
+  await req('redeem',{code:owner.code});await req('redeem',{code:reader.code},'reader');await finishFixtureCalibration(pg,owner.id);await finishFixtureCalibration(pg,reader.id);
   assert.equal((await req('reviewer/progress')).developer_tools,true);
   assert.equal((await req('reviewer/progress',undefined,'reader')).developer_tools,false);
   await req('reviewer/advance-time',{days:7},'reader',403);
