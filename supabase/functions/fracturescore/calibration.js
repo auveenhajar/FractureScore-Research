@@ -32,6 +32,10 @@ async function image(e,c,view){
  const o=await e.BUCKET.get(c[view+'_key']);if(!o)fail('Image unavailable.',404);
  return new Response(o.body,{headers:{'Content-Type':o.httpMetadata?.contentType||'image/png','Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'}});
 }
+// Reopening is allowed only before formal launch. An archived edition remains immutable.
+async function canReopen(e,a){
+ return !a.st.started&&!await first(e,"SELECT id FROM tasks WHERE status IN ('open','done') LIMIT 1");
+}
 function csvCell(x){let s=String(x??'');if(/^[=+@\-\t\r]/.test(s))s="'"+s;return '"'+s.replaceAll('"','""')+'"'}
 export async function calibrationAdmin(req,e,a,path,u){
  const v=await version(e),method=req.method;
@@ -41,7 +45,7 @@ export async function calibrationAdmin(req,e,a,path,u){
   (SELECT count(*) FROM calibration_responses x JOIN calibration_cases c ON c.id=x.case_id WHERE x.reviewer=r.id AND c.version=?) scored,
   (SELECT count(*) FROM calibration_responses x JOIN calibration_cases c ON c.id=x.case_id WHERE x.reviewer=r.id AND c.version=? AND x.reviewed IS NOT NULL) reviewed,
   (SELECT completed FROM calibration_completion x WHERE x.reviewer=r.id AND x.version=?) completed FROM reviewers r ORDER BY r.created`,v.version,v.version,v.version);
-  return json({version:v,cases:list.map(c=>({...reference(c),patient:c.patient})),reviewers});
+  return json({version:v,cases:list.map(c=>({...reference(c),patient:c.patient})),reviewers,can_unpublish:!!v.published&&await canReopen(e,a)});
  }
  if(path==='admin/calibration-image'&&method==='GET'){
   const c=await first(e,'SELECT * FROM calibration_cases WHERE id=? AND version=?',u.searchParams.get('id'),v.version);if(!c)fail('Case not found.',404);
@@ -49,14 +53,33 @@ export async function calibrationAdmin(req,e,a,path,u){
  }
  if(path==='admin/calibration-export'&&method==='GET'){
   const list=await cases(e,v);
-  const rows=await all(e,'SELECT r.*,c.position,c.version,c.reference_scores,c.explanations,c.teaching_notes FROM calibration_responses r JOIN calibration_cases c ON c.id=r.case_id ORDER BY r.reviewer,c.position');
-  const completions=await all(e,'SELECT * FROM calibration_completion');
-  if(u.searchParams.get('format')==='json')return json({dataset:'calibration',pilot_mode:!!a.st.pilot_mode,version:v,cases:list.map(reference),responses:rows,completions});
+  const rows=await all(e,'SELECT r.*,c.position,c.version,c.reference_scores,c.explanations,c.teaching_notes FROM calibration_responses r JOIN calibration_cases c ON c.id=r.case_id WHERE c.version=? ORDER BY r.reviewer,c.position',v.version);
+  const completions=await all(e,'SELECT * FROM calibration_completion WHERE version=?',v.version);
+  if(u.searchParams.get('format')==='json'){
+   const archived_versions=await all(e,'SELECT * FROM calibration_versions WHERE version<? ORDER BY version',v.version);
+   const archived_cases=await all(e,'SELECT * FROM calibration_cases WHERE version<? ORDER BY version,position',v.version);
+   const archived_responses=await all(e,'SELECT r.*,c.version,c.position FROM calibration_responses r JOIN calibration_cases c ON c.id=r.case_id WHERE c.version<? ORDER BY c.version,r.reviewer,c.position',v.version);
+   const archived_completions=await all(e,'SELECT * FROM calibration_completion WHERE version<?',v.version);
+   return json({dataset:'calibration',pilot_mode:!!a.st.pilot_mode,version:v,cases:list.map(reference),responses:rows,completions,archive:{versions:archived_versions,cases:archived_cases.map(c=>({...reference(c),version:c.version})),responses:archived_responses,completions:archived_completions}});
+  }
   const cols=['dataset','pilot_mode','version','case_id','position','reviewer','medial','lateral','anterior','posterior','reference_medial','reference_lateral','reference_anterior','reference_posterior','note','submitted','reviewed','completed'];
   const lines=rows.map(r=>{const s=fields(r.scores),refs=fields(r.reference_scores);return {...r,...s,...Object.fromEntries(cs.map(k=>['reference_'+k,refs[k]])),dataset:'calibration',pilot_mode:!!a.st.pilot_mode,completed:completions.find(x=>x.reviewer===r.reviewer&&x.version===r.version)?.completed}});
   return new Response([cols.join(','),...lines.map(r=>cols.map(k=>csvCell(r[k])).join(','))].join('\r\n'),{headers:{'Content-Type':'text/csv','Content-Disposition':'attachment; filename="fracturescore-calibration.csv"','Cache-Control':'no-store'}});
  }
  if(method!=='POST')fail('Not found.',404);
+ if(path==='admin/calibration-unpublish'){
+  if(!v.published)fail('Calibration is already a draft.',409);
+  if(!await canReopen(e,a))fail('Calibration cannot be unpublished once the formal study has launched.',409);
+  const b=await req.json();
+  if(b.confirmed!==true||b.version!==v.version)fail('Confirm reopening the current calibration version.',409);
+  const next=v.version+1;
+  // A new version gets fresh case IDs; no old response or completion can carry forward.
+  await run(e,'INSERT INTO calibration_versions(version,target) VALUES(?,?)',next,v.target);
+  for(const c of await cases(e,v)){
+   await run(e,'INSERT INTO calibration_cases(id,version,position,patient,ap_key,lat_key,annotated_ap_key,annotated_lat_key,reference_scores,explanations,teaching_notes) VALUES(?,?,?,?,?,?,?,?,?,?,?)',crypto.randomUUID(),next,c.position,c.patient,c.ap_key,c.lat_key,c.annotated_ap_key,c.annotated_lat_key,c.reference_scores,c.explanations,c.teaching_notes);
+  }
+  return json({ok:true,version:next});
+ }
  if(v.published)fail('Published calibration is locked.',409);
  if(path==='admin/calibration-settings'){
   const {target}=await req.json();if(!Number.isInteger(target)||target<1||target>50||(await cases(e,v)).length>target)fail('Choose a target of 1–50, not below the current case count.');
@@ -134,6 +157,7 @@ export async function calibrationReviewer(req,e,rid,path,u){
   await run(e,'UPDATE calibration_responses SET reviewed=? WHERE reviewer=? AND case_id=?',Date.now(),rid,b.id);return json({ok:true});
  }
  if(path==='reviewer/calibration-finish'){
+  if(b.version!==undefined&&b.version!==s.version)fail('Calibration version changed. Reopen calibration.',409);
   if(s.state==='complete')return json({ok:true,duplicate:true});
   if(s.state!=='finish'||b.acknowledged!==true)fail('Review all reference cases and acknowledge completion.',409);
   await run(e,'INSERT INTO calibration_completion(reviewer,version,completed) VALUES(?,?,?)',rid,s.version,Date.now());return json({ok:true});
