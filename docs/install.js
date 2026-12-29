@@ -21,7 +21,7 @@ window.FSInstall=(()=>{
  const share='<span class="install-share" aria-hidden="true">↑</span>';
  const dots='<span class="install-dots" aria-hidden="true">⋮</span>';
  function phone(screen,kind){
-  return '<div class="install-art '+kind+'" aria-hidden="true"><div class="install-phone"><div class="install-notch"></div><div class="install-status">9:41 <span>◉ ▰</span></div>'+screen+'<div class="install-home-line"></div></div></div>';
+  return '<div class="install-art '+kind+' '+device+'" aria-hidden="true"><div class="install-phone"><div class="install-notch"></div><div class="install-status">9:41 <span>◉ ▰</span></div>'+screen+'<div class="install-home-line"></div></div></div>';
  }
  const web='<div class="install-web">'+icon+'<strong>FractureScore</strong><span>Research workspace</span><div class="install-web-line"></div><div class="install-web-line short"></div></div>';
  function steps(){
