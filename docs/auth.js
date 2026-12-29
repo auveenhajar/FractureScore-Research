@@ -7,6 +7,31 @@ window.FSAuth=(()=>{
   const base=new URL('./',location.href);
   const storageKey='fracturescore.session.v3:'+url;
   const inviteKey='fracturescore.invite.v3:'+url;
+  // Invitation only, not authentication tokens, may survive a browser/app restart.
+  // A one-time code is cleared after enrollment; retain no patient data.
+  const inviteTTL=30*24*60*60*1000;
+  let pendingInvite='';
+  function setInvite(code){
+    code=String(code||'').trim();
+    if(!/^[a-zA-Z0-9_-]{8,128}$/.test(code))return;
+    pendingInvite=code;
+    try{localStorage.setItem(inviteKey,JSON.stringify({code,until:Date.now()+inviteTTL}))}catch{}
+    try{sessionStorage.setItem(inviteKey,code)}catch{}
+  }
+  function invite(){
+    if(pendingInvite)return pendingInvite;
+    try{const item=JSON.parse(localStorage.getItem(inviteKey)||'null');if(item?.until>Date.now()&&typeof item.code==='string')return item.code;localStorage.removeItem(inviteKey)}catch{}
+    try{return sessionStorage.getItem(inviteKey)||''}catch{return ''}
+  }
+  function clearInvite(){
+    pendingInvite='';
+    try{localStorage.removeItem(inviteKey)}catch{}
+    try{sessionStorage.removeItem(inviteKey)}catch{}
+    const params=new URLSearchParams(location.hash.slice(1));
+    if(params.has('invite')){params.delete('invite');history.replaceState(null,'',location.pathname+location.search+(params.size?'#'+params:''))}
+  }
+  const reviewerRoute=()=>new URLSearchParams(location.search).has('reviewer')||!!navigator.standalone||window.matchMedia('(display-mode: standalone)').matches;
+
   function isSafeKey(k){
     if(k.startsWith('sb_secret_')||!k||k.includes('YOUR_'))return false;
     if(k.startsWith('sb_publishable_'))return true;
@@ -23,7 +48,7 @@ window.FSAuth=(()=>{
   function clear(){session=null;sessionStorage.removeItem(storageKey);}
   // Email confirmation and password recovery use an Auth callback fragment.
   const hash=new URLSearchParams(location.hash.slice(1));
-  if(hash.has('invite'))sessionStorage.setItem(inviteKey,hash.get('invite'));
+  if(hash.has('invite'))setInvite(hash.get('invite'));
   if(hash.has('access_token')&&hash.has('refresh_token')){
     try{save(Object.fromEntries(hash));resetMode=hash.get('type')==='recovery'}catch{clear()}
     history.replaceState(null,'',location.pathname+location.search);
@@ -36,7 +61,7 @@ window.FSAuth=(()=>{
     return data;
   }
   async function signIn(email,password){save(await auth('token?grant_type=password',{email,password}));}
-  function redirect(){const target=new URL(base.href);if(new URLSearchParams(location.search).has('reviewer')||sessionStorage.getItem(inviteKey))target.searchParams.set('reviewer','1');return target.href;}
+  function redirect(){const target=new URL(base.href);if(reviewerRoute()||invite())target.searchParams.set('reviewer','1');return target.href;}
   async function signUp(email,password){
     const response=await auth('signup?redirect_to='+encodeURIComponent(redirect()),{email,password});
     if(response.access_token){save(response);return true}
@@ -56,6 +81,6 @@ window.FSAuth=(()=>{
     let response=await make(false);if(response.status===401&&session)response=await make(true);
     return response;
   }
-  async function signOut(){try{if(session)await auth('logout?scope=local',undefined,'POST',session.access_token)}catch{}finally{clear();sessionStorage.removeItem(inviteKey);location.href=base.href}}
-  return {configured,base,hasSession:()=>!!session,resetMode:()=>resetMode,signIn,signUp,recover,changePassword,signOut,authorizedFetch,clear,invite:()=>hash.get('invite')||sessionStorage.getItem(inviteKey)||'',clearInvite:()=>sessionStorage.removeItem(inviteKey)};
+  async function signOut(){try{if(session)await auth('logout?scope=local',undefined,'POST',session.access_token)}catch{}finally{const reviewer=reviewerRoute();clear();clearInvite();location.href=base.href+(reviewer?'?reviewer=1':'')}}
+  return {configured,base,hasSession:()=>!!session,resetMode:()=>resetMode,signIn,signUp,recover,changePassword,signOut,authorizedFetch,clear,invite,setInvite,clearInvite};
 })();

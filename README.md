@@ -71,7 +71,7 @@ git commit -m "Configure Supabase public client settings"
 git push
 ```
 
-Wait for GitHub Pages to rebuild. Go to the base URL and sign in with the verified admin email. The first request from that account initializes the settings. The reviewer entry point is the same page with `?reviewer=1`. Reviewers authenticate to their own accounts, then redeem a coordinator-generated one-time invitation link/code. Their progress follows the authenticated account, not a specific computer.
+Wait for GitHub Pages to rebuild. Go to the base URL and sign in with the verified admin email. The first request from that account initializes the settings. The reviewer entry point is the same page with `?reviewer=1`. New invitations open the one-page iPhone/Android install guide (also available at `?reviewer=1&welcome=1`). After installing or continuing in-browser, the guide is skipped on that device. Reviewers create or sign into their own confirmed account and the private invitation is redeemed automatically when available. Copy the invitation code before installing as a fallback: some installed iOS apps start with separate storage, and an email confirmation may open a separate browser. Return to the Home Screen icon and sign in after confirming. If required, paste the invitation code. The code is cleared after enrollment; auth tokens remain tab/session-scoped, so sign-in may be needed after fully closing the app. Study data is never cached by the service worker; network access is required. Their progress follows the authenticated account, not a specific computer.
 
 ## Version 5 — disposable pilot clock
 **On a new, empty pilot Supabase project only**, before the first admin login, set:
@@ -182,7 +182,7 @@ The current protocol is ten anticipated surgeons, no hard daily cap, no automati
 | POST admin/repeat-topup | {mode: "both" / "joint" / "independent", count} |
 | GET admin/exceptions | Quarantine/replacement, count waivers and score correction history |
 
-Apply all five migration files in chronological order. Versions 3–5 migrations are additive and leave old study records in place; use a fresh project for formal study and pilot separately. The same exact approval and access controls are enforced server-side. A live Supabase/GitHub deployment and real browser usability/security review remain necessary before patient-derived data.
+Apply all migration files in chronological order. Versions 3–5 migrations are additive and leave old study records in place; use a fresh project for formal study and pilot separately. The same exact approval and access controls are enforced server-side. A live Supabase/GitHub deployment and real browser usability/security review remain necessary before patient-derived data.
 
 ### Six-surgeon simulations
 
