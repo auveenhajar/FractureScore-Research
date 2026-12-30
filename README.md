@@ -1,3 +1,7 @@
+# Adaptive FractureScore
+
+The new project-based application is served by docs/index.html and the fracturescore-adaptive Edge Function. See [study protocol](STUDY_PROTOCOL.md), [scheduler](SCHEDULER_SPEC.md), [deployment](DEPLOYMENT.md), [test plan](TEST_PLAN.md) and [analysis outline](ANALYSIS_PLAN.md). The legacy frontend is available at docs/legacy.html. The documentation below describes that preserved legacy version.
+
 # FractureScore — GitHub Pages + Supabase
 
 Standalone port of the FractureScore Research prototype. GitHub Pages hosts the web interface; Supabase hosts authentication, PostgreSQL, private image storage and the Edge Function API. No ChatGPT hosting is required. No project credentials, research records, images or user accounts are included. Use a **new Supabase project and new repository** for this build; it is not a drop-in migration of any previous FractureScore database.

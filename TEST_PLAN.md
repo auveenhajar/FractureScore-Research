@@ -1,0 +1,3 @@
+# Validation
+
+Run npm ci, npm run check and npm test. Adaptive tests simulate 300 pairs/12 reviewers, unequal participation, dropout recovery, exact washout, six sequence membership, recognition limits, and resume/duplicate/unloaded score submission. Existing legacy integration and onboarding tests remain. Before formal enrollment, run a synthetic pilot through actual admin login and reviewer invitation, upload, lock, scoring, recognized and novel probes, pilot time advancement, session reset, export, quarantine, two isolated projects, and cutoff. Verify on iOS and Android devices. Record any gaps and do not treat simulation as a guarantee of statistical precision or formal compliance.

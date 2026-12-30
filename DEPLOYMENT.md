@@ -1,0 +1,5 @@
+# Deployment
+
+GitHub Pages continues serving main/docs. New default entry is docs/index.html; the old frontend remains available via docs/legacy.html and original function fracturescore. The adaptive API is fracturescore-adaptive, using the existing Supabase project and private radiograph bucket with project-prefixed file keys. The new schema fracturescore_adaptive has no browser grants or policies. Admin authentication validates a confirmed Supabase Auth session against ADMIN_EMAIL; reviewer sessions use random hashed codes and revocable session tokens. No patient records, invitation secrets or service keys belong in GitHub.
+
+Apply migrations in order, deploy the adaptive function with gateway JWT verification disabled because the API validates admin JWT or reviewer session itself. Configure existing server-only ADMIN_EMAIL, SITE_ORIGIN and DB environment. Verify health and unauthorized rejection. Use synthetic pilot project before formal launch. Rollback: revert docs/index.html to legacy frontend or use legacy.html; old v3 function and database remain untouched. Never migrate or delete collected research records silently.

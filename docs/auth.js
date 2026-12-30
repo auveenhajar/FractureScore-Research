@@ -75,9 +75,9 @@ window.FSAuth=(()=>{
     if(!refreshing)refreshing=(async()=>{try{save(await auth('token?grant_type=refresh_token',{refresh_token:session.refresh_token}));return session.access_token}catch(e){clear();throw Error('Your session expired. Please sign in again.')}finally{refreshing=null}})();
     return refreshing;
   }
-  async function authorizedFetch(path,options={}){
+  async function authorizedFetch(path,options={},functionName="fracturescore"){
     if(!configured())throw Error('Configure the public Supabase project URL and publishable key in docs/config.js.');
-    const make=async(force)=>{const headers=new Headers(options.headers||{});headers.set('apikey',key);headers.set('Authorization','Bearer '+await accessToken(force));return fetch(url+'/functions/v1/fracturescore/api/'+path,{...options,headers})};
+    const make=async(force)=>{const headers=new Headers(options.headers||{});headers.set('apikey',key);headers.set('Authorization','Bearer '+await accessToken(force));return fetch(url+'/functions/v1/'+functionName+'/api/'+path,{...options,headers})};
     let response=await make(false);if(response.status===401&&session)response=await make(true);
     return response;
   }

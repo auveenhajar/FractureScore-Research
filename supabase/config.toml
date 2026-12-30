@@ -2,3 +2,7 @@ project_id = "fracturescore-portable"
 [functions.fracturescore]
 verify_jwt = false # Handler independently verifies every JWT with Supabase Auth.
 entrypoint = "./functions/fracturescore/index.js"
+
+[functions.fracturescore-adaptive]
+verify_jwt = false # API verifies admin Auth JWTs or hashed, revocable reviewer sessions.
+entrypoint = "./functions/fracturescore-adaptive/index.js"
